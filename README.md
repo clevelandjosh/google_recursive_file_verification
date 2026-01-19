@@ -178,12 +178,6 @@ The script automatically retries with exponential backoff. If this persists:
 - Wait a few minutes before trying again
 - Reduce the scan scope (use a smaller folder)
 
-### Port 8080 Already in Use
-
-If you see errors about port 8080, kill any orphaned processes:
-```bash
-lsof -ti:8080 | xargs kill -9 2>/dev/null
-```
 
 ### Script Hangs During Authorization
 
