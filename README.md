@@ -67,169 +67,102 @@ Scan your entire My Drive:
 ./script_gdrive_api.sh root
 ```
 
-### Finding Folder IDs
+---
 
-1. Open Google Drive in your browser
-2. Navigate to the desired folder
-3. Copy the ID from the URL:
-   ```
-   https://drive.google.com/drive/folders/1A2B3C4D5E6F7G8H9I0J
-                                           ^^^^^^^^^^^^^^^^^^^^
-                                           This is the folder ID
-   ```
+## New: Google Apps Script version (easier, no command line — recommended for non-technical users)
 
-### Command-Line Options
+This repository now includes a Google Apps Script version that performs the same task without using the command line. The Google Apps Script runs inside your Google account and creates a CSV file in your Drive with file paths, metadata, and MD5 hashes (where available).
 
-```bash
-./script_gdrive_api.sh [OPTIONS] <folder-id>
+If you are not comfortable with the command line, follow these simple steps to use the new Google Apps Script version.
 
-OPTIONS:
-  -h, --help              Show help message
-  -v, --version           Show version information
-  -o, --output FILE       Specify output CSV filename (default: file_metadata_with_hash.csv)
-  -t, --token TOKEN       Provide OAuth access token directly
-  -q, --quiet             Quiet mode - minimal output
-  -f, --force             Force overwrite existing output file without prompting
-  --setup                 Show detailed setup instructions
-```
+1. Open the Google Apps Script editor:
+   - Visit https://script.google.com/ and sign in with the same Google account you use for Drive.
+   - Click "New project".
 
-### Examples
+2. Create the script:
+   - In the editor replace the default code with the script code provided below. (You can copy/paste the code.)
 
-**Scan a folder with custom output filename:**
-```bash
-./script_gdrive_api.sh -o my_hashes.csv 1A2B3C4D5E6F7G8H9I0J
-```
+3. Give the script permissions:
+   - Click the "Run" ▶️ button and follow the prompts to authorize the script.
+   - You will be asked to allow the script to access your Google Drive. This is required so it can read file metadata and create the CSV file.
 
-**Provide token directly:**
-```bash
-./script_gdrive_api.sh -t "ya29.a0A..." 1A2B3C4D5E6F7G8H9I0J
-```
+4. Run the script:
+   - After authorization, run the function named `exportDriveHashes` from the dropdown and click Run.
+   - When prompted, enter a folder ID (or type `root` to scan your entire My Drive). The script will scan that folder and its subfolders.
 
-**Quiet mode (minimal output):**
-```bash
-./script_gdrive_api.sh -q root
-```
+5. Find the output CSV:
+   - When the script finishes it will create a CSV file in your Drive (at the top level) named like `drive_hashes_2024-10-14T15:52:17Z.csv`.
+   - Download or open it from Google Drive.
 
-**Force overwrite without prompting:**
-```bash
-./script_gdrive_api.sh -f -o output.csv 1A2B3C4D5E6F7G8H9I0J
-```
+Notes for non-technical users:
+- A "folder ID" is the long string in a Drive folder's URL. Example: in
+  `https://drive.google.com/drive/folders/1A2B3C4D5E6F7G8H9I0J` the folder ID is `1A2B3C4D5E6F7G8H9I0J`.
+- If you choose `root` the script scans your entire My Drive — for very large drives this may take a long time.
+- The script will skip Google Workspace native files (Docs/Sheets/Slides) because they don't have MD5 hashes.
 
-## Output Format
+Script code to paste into Apps Script (copy/paste entire block into Code.gs):
 
-The script generates a CSV file with the following columns:
+```javascript
+// Simple Google Apps Script to export Drive file metadata and MD5 checksums to a CSV file.
+// - Paste into script.google.com
+// - Run exportDriveHashes()
 
-| Column              | Description                                    | Example                                  |
-|---------------------|------------------------------------------------|------------------------------------------|
-| `path`              | Full path from root folder                     | `/My Drive/Projects/file.pdf`            |
-| `name`              | File name                                      | `file.pdf`                               |
-| `file_kind`         | MIME type                                      | `application/pdf`                        |
-| `md5_value`         | MD5 hash (or NOT_AVAILABLE)                   | `5d41402abc4b2a76b9719d911017c592`       |
-| `modification_date` | Last modified timestamp (ISO 8601)             | `2024-10-14T15:52:17.000Z`               |
+function exportDriveHashes() {
+  var ui = SpreadsheetApp.getUi();
+  var input = Browser.inputBox('Enter folder ID to scan (or type root for My Drive):');
+  if (!input || input == 'cancel') return;
+  var folderId = input.trim();
+  var token = ScriptApp.getOAuthToken();
+  var rows = [['path','name','file_kind','md5_value','modification_date']];
 
-### Example Output
+  // Start with a friendly root name
+  var rootName = (folderId === 'root') ? 'My Drive' : '';
+  if (!rootName) {
+    // Try to get folder name for nicer paths
+    var folderMeta = getFileMetadata(folderId, token);
+    rootName = folderMeta && folderMeta.name ? folderMeta.name : 'Folder';
+  }
 
-```csv
-path,name,file_kind,md5_value,modification_date
-"/My Drive/Documents/report.pdf","report.pdf","application/pdf","5d41402abc4b2a76b9719d911017c592","2024-10-14T15:52:17.000Z"
-"/My Drive/Images/photo.jpg","photo.jpg","image/jpeg","098f6bcd4621d373cade4e832627b4f6","2024-09-01T10:30:00.000Z"
-```
+  scanFolder(folderId, '/' + rootName, token, rows);
 
-## How It Works
+  // Convert rows to CSV
+  var csv = rows.map(function(r){
+    return r.map(function(c){
+      return '"' + String(c || '').replace(/"/g,'""') + '"';
+    }).join(',');
+  }).join('\n');
 
-1. **Authentication**: Uses OAuth2 to authenticate with Google Drive API
-2. **Folder Traversal**: Recursively scans the specified folder and all subfolders
-3. **Metadata Retrieval**: Makes API calls to retrieve file metadata including MD5 hashes
-4. **CSV Generation**: Writes data to a temporary file, then moves to final output
-5. **Cleanup**: Automatically removes temporary files on exit
+  // Save to Drive root
+  DriveApp.createFile('drive_hashes_' + new Date().toISOString() + '.csv', csv, MimeType.PLAIN_TEXT);
+  Browser.msgBox('CSV created in your Drive root. Search for files named "drive_hashes_"');
+}
 
-### What Gets Skipped
+function scanFolder(folderId, currentPath, token, rows) {
+  var pageToken = null;
+  do {
+    var q = encodeURIComponent("'" + folderId + "' in parents and trashed = false");
+    var url = 'https://www.googleapis.com/drive/v3/files?pageSize=1000&fields=nextPageToken,files(id,name,mimeType,md5Checksum,modifiedTime)&q=' + q + (pageToken ? '&pageToken=' + pageToken : '');
+    var res = UrlFetchApp.fetch(url, {headers: {Authorization: 'Bearer ' + token}, muteHttpExceptions: true});
+    if (res.getResponseCode() !== 200) {
+      Logger.log('Error fetching files: ' + res.getContentText());
+      return;
+    }
+    var data = JSON.parse(res.getContentText());
+    (data.files || []).forEach(function(f){
+      if (f.mimeType === 'application/vnd.google-apps.folder') {
+        scanFolder(f.id, currentPath + '/' + f.name, token, rows);
+      } else {
+        rows.push([currentPath + '/' + (f.name || ''), f.name || '', f.mimeType || '', f.md5Checksum || 'NOT_AVAILABLE', f.modifiedTime || '']);
+      }
+    });
+    pageToken = data.nextPageToken;
+  } while (pageToken);
+}
 
-- Google Workspace files (`.gdoc`, `.gsheet`, `.gslides`, etc.) - these don't have MD5 hashes
-- Files in Trash
-- Files without read permissions
-
-## Limitations
-
-- **Hash Algorithm**: Only MD5 is available via Google Drive API v3 (SHA1 and SHA256 are not provided by Google)
-- **Token Expiration**: Access tokens expire after ~1 hour. You'll need to get a new token when it expires
-- **API Rate Limits**: Google limits API requests to ~1000 queries per 100 seconds (script has built-in retry logic)
-- **No File Downloads**: Hashes are retrieved from API metadata only - files are never downloaded
-- **Workspace Files**: Google Workspace native files (Docs, Sheets, Slides) don't have hashes and are skipped
-
-## Troubleshooting
-
-### "Invalid credentials" Error
-
-Your token has expired (they last ~1 hour). Get a new token:
-```bash
-./script_gdrive_api.sh --setup
-```
-
-### "File not found" Error
-
-- Verify the folder ID is correct
-- Ensure you have read access to the folder
-- Check that the folder hasn't been deleted or moved to Trash
-
-### "Rate limit exceeded" Error
-
-The script automatically retries with exponential backoff. If this persists:
-- Wait a few minutes before trying again
-- Reduce the scan scope (use a smaller folder)
-
-
-### Script Hangs During Authorization
-
-Press Ctrl+C to cancel, then kill any background processes:
-```bash
-pkill -f "script_gdrive_api.sh"
-```
-
-## Security Notes
-
-⚠️ **Important Security Considerations:**
-
-- Your access token grants read access to your Google Drive
-- Keep `~/.gdrive_api_token` secure (it's automatically set to 600 permissions)
-- Don't commit tokens to version control
-- Tokens expire after ~1 hour (must be refreshed)
-- For long-term use, implement OAuth refresh token flow
-
-## Performance
-
-- **Small folders** (< 100 files): Completes in seconds
-- **Medium folders** (100-1000 files): 1-2 minutes
-- **Large folders** (1000+ files): Several minutes depending on folder depth
-
-The script makes one API call per file to retrieve complete metadata, so performance scales linearly with file count.
-
-## Version History
-
-### v1.0.0
-- Initial release
-- OAuth2 authentication via OAuth Playground
-- Recursive folder scanning
-- MD5 hash retrieval
-- CSV export with full paths
-- Automatic retry logic
-- Google Workspace file detection and skipping
-
-## License
-
-This script is provided as-is for personal and commercial use.
-
-## Support
-
-For issues or questions:
-1. Check the troubleshooting section above
-2. Review the detailed help: `./script_gdrive_api.sh --help`
-3. Check setup instructions: `./script_gdrive_api.sh --setup`
-
-## Tips
-
-- Use `-q` (quiet mode) when running in automated scripts
-- Use `-f` (force) to skip overwrite prompts in automation
-- Keep your token file secure and don't share it
-- For large scans, consider scanning subfolders separately
-- The CSV output is properly quoted and handles special characters in filenames
+function getFileMetadata(fileId, token) {
+  try {
+    var url = 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(fileId) + '?fields=id,name';
+    var res = UrlFetchApp.fetch(url, {headers: {Authorization: 'Bearer ' + token}});
+    return JSON.parse(res.getContentText());
+  } catch (e) { return null; }
+}
