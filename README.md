@@ -1,138 +1,106 @@
-# Google Drive Hash CSV Generator
+A simple Google Apps Script that scans a Google Drive folder (recursively), collects file metadata and MD5 checksums (when available), and writes the results to a CSV file in your Google Drive — no command line, no manual tokens, no downloads.
 
-A bash script that uses the Google Drive API to recursively scan folders and generate a CSV file containing file metadata and MD5 hashes **without downloading any files**.
+This README is written for google_drive_hash_script and includes step‑by‑step instructions for non‑technical users and the full script ready to paste into the Apps Script editor.
 
-## Features
+## Quick summary
+Run a small script in script.google.com, give it permission, enter a folder ID (or root), and receive a CSV in your Drive containing path, filename, MIME type, MD5 hash (or NOT_AVAILABLE), and modification date.
 
-- 📂 Recursively scans Google Drive folders
-- 🔐 Retrieves MD5 hashes directly from Google Drive API (no file downloads)
-- 📊 Exports to CSV format with full file paths
-- ⚡ Fast - no bandwidth usage for file downloads
-- 🔒 Secure - uses OAuth2 authentication
-- 🚫 Automatically skips Google Workspace files (.gdoc, .gsheet, etc.)
-- 🔄 Built-in retry logic for rate limiting and API errors
+## What this script does
+Recursively scans the selected folder and all subfolders in Google Drive.
+Collects file metadata:
+path (full path from the scanned folder)
+name (file name)
+file_kind (MIME type)
+md5_value (MD5 checksum from Drive; NOT_AVAILABLE for Google Docs/Sheets/Slides and some files)
+modification_date (ISO 8601)
+Saves results as a timestamped CSV file in your Google Drive root.
+What it does not do:
 
-## Requirements
+### It does not download files — only metadata is read from the Drive API.
+### It cannot produce hashes for Google Workspace native files (Google Docs, Sheets, Slides) — those do not provide MD5 checksums via the Drive API.
+## Who this is for
+Non-technical users who want a simple way to export file hashes and metadata.
+People who prefer a browser-based solution that runs inside their Google account.
+Anyone who needs a CSV report of Drive files without installing or running command-line tools.
+Differences from the original command-line script
+Old (command-line) script:
+Runs on your computer (bash)
+Requires manually obtaining an OAuth access token and storing it locally
+Uses curl and other command-line tools
+New google_drive_hash_script (this script):
+Runs in your browser via Google Apps Script (script.google.com)
+Uses the account’s built-in OAuth flow — no manual token handling
+Creates a CSV directly in your Google Drive
+Easier for non-technical users
+Step-by-step: Use google_drive_hash_script (non-technical)
+Follow these steps exactly.
 
-- macOS (tested on macOS)
-- Bash 3.2+ (default macOS bash)
-- `curl` (pre-installed on macOS)
-- Python 3 (for URL encoding, pre-installed on modern macOS)
-- Google account with access to Google Drive
+## Open Google Apps Script
 
-## Setup
+Visit https://script.google.com/ and sign in with the same Google account you use for Drive.
+Click “New project”.
+Paste the script
 
-### 1. Obtain Google Drive API Access Token
+In the new project, delete any default code in the editor.
+Copy the entire script from the “Script code” section in this README and paste it into the editor (it will become Code.gs).
+Save and name the project
 
-Run the setup command to see detailed instructions:
+Click the save icon or press Ctrl/Cmd+S.
+Give the project a clear name, e.g. google_drive_hash_script.
+Authorize the script
 
-```bash
-./script_gdrive_api.sh --setup
-```
+In the editor, select the function exportDriveHashes in the function dropdown.
+Click the Run (▶) button.
+A permission dialog will appear. Follow the prompts and allow the script to access your Google Drive. This authorization is required so the script can read file metadata and create the CSV file.
+Run the export
 
-**Recommended: Use OAuth Playground (Easiest)**
+After granting permissions, run exportDriveHashes again.
+You will be prompted to enter a folder ID or root to scan your entire My Drive.
+How to find a folder ID: open the folder in Google Drive and copy the long string at the end of the URL. Example: https://drive.google.com/drive/folders/1A2B3C4D5E6F7G8H9I0J The folder ID is 1A2B3C4D5E6F7G8H9I0J.
+If you type root, the script will scan your whole My Drive.
+The script will scan the folder and its subfolders and create a CSV file in your Drive root. The filename begins with drive_hashes_ and includes a timestamp.
+Open or download the CSV
 
-1. Visit: https://developers.google.com/oauthplayground/
-2. Click the gear icon (⚙️) in top right
-3. Under "Step 1", find "Drive API v3" and check:
-   - ☑ `https://www.googleapis.com/auth/drive.readonly`
-   - ☑ `https://www.googleapis.com/auth/drive.metadata.readonly`
-4. Click "Authorize APIs"
-5. Sign in and grant permissions
-6. Click "Exchange authorization code for tokens"
-7. Copy the "Access token" (starts with `ya29...`)
-8. Save it:
-   ```bash
-   echo "ya29.YOUR_TOKEN_HERE" > ~/.gdrive_api_token
-   chmod 600 ~/.gdrive_api_token
-   ```
+Go to Google Drive and search for files named drive_hashes_.
+Open or download the CSV file.
+Output format
+CSV columns (in order):
 
-### 2. Make Script Executable
+path — Full path from the scanned folder root (e.g., /My Drive/Folder/Subfolder/file.pdf)
+name — File name (e.g., file.pdf)
+file_kind — MIME type (e.g., application/pdf)
+md5_value — MD5 hash string or NOT_AVAILABLE
+modification_date — Last modified timestamp in ISO 8601
+Example CSV row: "/My Drive/Images/photo.jpg","photo.jpg","image/jpeg","098f6bcd4621d373cade4e832627b4f6","2024-09-01T10:30:00.000Z"
 
-```bash
-chmod +x script_gdrive_api.sh
-```
+Script code (copy/paste into script.google.com -> Code.gs)
+Copy the entire block below and paste it into the Apps Script editor.
 
-## Usage
-
-### Basic Usage
-
-Scan a specific folder by ID:
-```bash
-./script_gdrive_api.sh <folder-id>
-```
-
-Scan your entire My Drive:
-```bash
-./script_gdrive_api.sh root
-```
-
----
-
-## New: Google Apps Script version (easier, no command line — recommended for non-technical users)
-
-This repository now includes a Google Apps Script version that performs the same task without using the command line. The Google Apps Script runs inside your Google account and creates a CSV file in your Drive with file paths, metadata, and MD5 hashes (where available).
-
-If you are not comfortable with the command line, follow these simple steps to use the new Google Apps Script version.
-
-1. Open the Google Apps Script editor:
-   - Visit https://script.google.com/ and sign in with the same Google account you use for Drive.
-   - Click "New project".
-
-2. Create the script:
-   - In the editor replace the default code with the script code provided below. (You can copy/paste the code.)
-
-3. Give the script permissions:
-   - Click the "Run" ▶️ button and follow the prompts to authorize the script.
-   - You will be asked to allow the script to access your Google Drive. This is required so it can read file metadata and create the CSV file.
-
-4. Run the script:
-   - After authorization, run the function named `exportDriveHashes` from the dropdown and click Run.
-   - When prompted, enter a folder ID (or type `root` to scan your entire My Drive). The script will scan that folder and its subfolders.
-
-5. Find the output CSV:
-   - When the script finishes it will create a CSV file in your Drive (at the top level) named like `drive_hashes_2024-10-14T15:52:17Z.csv`.
-   - Download or open it from Google Drive.
-
-Notes for non-technical users:
-- A "folder ID" is the long string in a Drive folder's URL. Example: in
-  `https://drive.google.com/drive/folders/1A2B3C4D5E6F7G8H9I0J` the folder ID is `1A2B3C4D5E6F7G8H9I0J`.
-- If you choose `root` the script scans your entire My Drive — for very large drives this may take a long time.
-- The script will skip Google Workspace native files (Docs/Sheets/Slides) because they don't have MD5 hashes.
-
-Script code to paste into Apps Script (copy/paste entire block into Code.gs):
-
-```javascript
-// Simple Google Apps Script to export Drive file metadata and MD5 checksums to a CSV file.
-// - Paste into script.google.com
-// - Run exportDriveHashes()
+JavaScript
+// google_drive_hash_script - Google Apps Script
+// Paste into script.google.com and run exportDriveHashes()
 
 function exportDriveHashes() {
-  var ui = SpreadsheetApp.getUi();
   var input = Browser.inputBox('Enter folder ID to scan (or type root for My Drive):');
   if (!input || input == 'cancel') return;
   var folderId = input.trim();
   var token = ScriptApp.getOAuthToken();
   var rows = [['path','name','file_kind','md5_value','modification_date']];
 
-  // Start with a friendly root name
   var rootName = (folderId === 'root') ? 'My Drive' : '';
   if (!rootName) {
-    // Try to get folder name for nicer paths
     var folderMeta = getFileMetadata(folderId, token);
     rootName = folderMeta && folderMeta.name ? folderMeta.name : 'Folder';
   }
 
   scanFolder(folderId, '/' + rootName, token, rows);
 
-  // Convert rows to CSV
   var csv = rows.map(function(r){
     return r.map(function(c){
       return '"' + String(c || '').replace(/"/g,'""') + '"';
     }).join(',');
   }).join('\n');
 
-  // Save to Drive root
   DriveApp.createFile('drive_hashes_' + new Date().toISOString() + '.csv', csv, MimeType.PLAIN_TEXT);
   Browser.msgBox('CSV created in your Drive root. Search for files named "drive_hashes_"');
 }
@@ -166,3 +134,31 @@ function getFileMetadata(fileId, token) {
     return JSON.parse(res.getContentText());
   } catch (e) { return null; }
 }
+Troubleshooting
+Authorization prompt didn’t appear or access denied:
+Make sure you ran the script and allowed Drive access.
+If you previously denied access, open script.google.com -> Project Settings -> Reset OAuth and run again, or remove the app in your Google Account security settings.
+Script seems slow or stops:
+Scanning a very large Drive can take time and may hit API quotas. Try scanning smaller folders.
+If you hit a quota error, wait a few minutes and run again.
+CSV file not found:
+Search your Drive for files starting with drive_hashes_.
+The file is created in your Drive root (top level).
+Folder ID not valid:
+Double-check the folder ID from the Drive URL. If scanning a shared folder, ensure you have at least view access.
+Security & privacy
+The script uses your Google account’s OAuth authorization — you explicitly grant it permission to read metadata and create files in your Drive.
+The script only reads file metadata (including MD5 when available); it does not download file contents.
+Do not share the CSV publicly if it contains sensitive file names or paths.
+You can review and revoke the script’s access at any time in your Google Account -> Security -> Third-party apps with account access.
+Tips
+Scan one folder at a time for very large drives.
+If you need repeatable automated exports, consider adding a menu to a bound spreadsheet or setting up a time-driven trigger (advanced).
+The CSV is RFC-style quoted, so filenames with commas/quotes are safe.
+Limitations
+MD5 is only available for files stored as blobs in Drive (not Google Docs/Sheets/Slides).
+Google Apps Script runtime limits and Drive API quotas may limit very large or frequent scans.
+Page size is set to 1000 files per request; very large folders will use multiple API requests.
+License
+This script is provided as-is. Use it at your own risk.
+
