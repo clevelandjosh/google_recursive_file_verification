@@ -48,7 +48,7 @@ What it does not do:
 ## Step-by-step: Use google_drive_hash_script (non-technical)
 1. Open Google Apps Script
    - Visit https://script.google.com/ and sign in with the same Google account you use for Drive.
-   - Click “New project”.
+   - If you don't already see a script called "google_drive_hash_script", Click “New project”.
 
 2. Paste the script
    - In the editor, delete any default code.
@@ -110,60 +110,284 @@ Copy the entire block below and paste it into the Apps Script editor.
 // google_drive_hash_script - Google Apps Script
 // Paste into script.google.com and run exportDriveHashes()
 
-function exportDriveHashes() {
-  var input = Browser.inputBox('Enter folder ID to scan (or type root for My Drive):');
-  if (!input || input == 'cancel') return;
-  var folderId = input.trim();
-  var token = ScriptApp.getOAuthToken();
-  var rows = [['path','name','file_kind','md5_value','modification_date']];
+// CONFIG
+const PARENT_FOLDER_ID = "FOLDER_NAME_GOES_HERE"; // set your folder id
+const CSV_BASENAME = 'FileHashes_progress_USE_UNIQUE_DATE_HERE.csv'; //change the name to something unique like by adding a timestamp for each run
+const BATCH_LIMIT = 5000;            // max files processed per run (tune, currently set to max out at 5000)
+const SAFE_MS = 240000;             // stop if elapsed > SAFE_MS (4 minutes)
+const PROP_KEY = 'file_hashing_state'; // PropertiesService key for queue/state
+const PROCESSED_KEY = 'file_hashing_processed_ids'; // optional processed IDs store
+const USE_PROCESSED_SET = false;    // set true to enable duplicate avoidance (watch storage limits)
 
-  var rootName = (folderId === 'root') ? 'My Drive' : '';
-  if (!rootName) {
-    var folderMeta = getFileMetadata(folderId, token);
-    rootName = folderMeta && folderMeta.name ? folderMeta.name : 'Folder';
+/**
+ * Initialize state and start processing.
+ * Run this once to begin (from the editor).
+ */
+function startHashing() {
+  const props = PropertiesService.getScriptProperties();
+  const parentFolder = DriveApp.getFolderById(PARENT_FOLDER_ID);
+  const initialState = {
+    queue: [ { id: PARENT_FOLDER_ID, path: parentFolder.getName() } ],
+    csvFileId: null,
+    running: true
+  };
+  props.setProperty(PROP_KEY, JSON.stringify(initialState));
+  if (USE_PROCESSED_SET) {
+    PropertiesService.getScriptProperties().setProperty(PROCESSED_KEY, JSON.stringify({}));
+  }
+  ensureCsvHeader(initialState);
+  processChunk();
+}
+
+/**
+ * Main chunk processor. Uses Drive API md5Checksum when present; falls back to computing MD5 locally.
+ * Implements:
+ *  - per-folder resumeAfterId cursor
+ *  - graceful fallback if resume marker not found (won't stall)
+ *  - optional processed-IDs set to avoid duplicates
+ */
+function processChunk() {
+  const startTs = Date.now();
+  const props = PropertiesService.getScriptProperties();
+  const raw = props.getProperty(PROP_KEY);
+  if (!raw) {
+    Logger.log('No state found. Call startHashing() to initialize.');
+    return;
+  }
+  const state = JSON.parse(raw);
+  if (!state.running) {
+    Logger.log('Processing already completed.');
+    return;
   }
 
-  scanFolder(folderId, '/' + rootName, token, rows);
+  ensureCsvHeader(state);
 
-  var csv = rows.map(function(r){
-    return r.map(function(c){
-      return '"' + String(c || '').replace(/"/g,'""') + '"';
-    }).join(',');
-  }).join('\n');
+  // Load processed IDs if enabled
+  let processedIds = {};
+  if (USE_PROCESSED_SET) {
+    const rawProcessed = props.getProperty(PROCESSED_KEY) || '{}';
+    try { processedIds = JSON.parse(rawProcessed); } catch (e) { processedIds = {}; }
+  }
 
-  DriveApp.createFile('drive_hashes_' + new Date().toISOString() + '.csv', csv, MimeType.PLAIN_TEXT);
-  Browser.msgBox('CSV created in your Drive root. Search for files named "drive_hashes_"');
+  let processedThisRun = 0;
+  const csvLines = [];
+
+  while (state.queue.length > 0) {
+    const folderEntry = state.queue.shift(); // {id, path, resumeAfterId?}
+    let folder;
+    try {
+      folder = DriveApp.getFolderById(folderEntry.id);
+    } catch (e) {
+      Logger.log('Cannot open folder ' + folderEntry.id + ': ' + e.message);
+      continue;
+    }
+
+    // Query files in this folder using Drive API to get md5Checksum metadata
+    const q = `'${folderEntry.id}' in parents and trashed = false`;
+    let pageToken = null;
+    const resumeAfterId = folderEntry.resumeAfterId || null;
+    let skipping = !!resumeAfterId;
+    let foundMarker = !resumeAfterId; // if no marker, we already "found" it
+
+    do {
+      const list = Drive.Files.list({
+        q: q,
+        fields: 'nextPageToken, files(id, name, mimeType, md5Checksum)',
+        maxResults: 1000,
+        pageToken: pageToken
+      });
+
+      const files = list.files || [];
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+
+        // If resuming within this folder, skip until we find the marker
+        if (skipping) {
+          if (f.id === resumeAfterId) {
+            foundMarker = true;
+            skipping = false; // found marker, resume with next file
+            continue;         // skip the marker itself
+          } else {
+            continue; // still skipping
+          }
+        }
+
+        // If processed set enabled and file already processed, skip
+        if (USE_PROCESSED_SET && processedIds[f.id]) {
+          continue;
+        }
+
+        try {
+          let md5 = f.md5Checksum || null;
+          if (!md5) {
+            // Fallback: compute MD5 locally by downloading blob bytes
+            // For Google-native files you may want to export to a specific format first.
+            const fileObj = DriveApp.getFileById(f.id);
+            const blob = fileObj.getBlob();
+            const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, blob.getBytes());
+            md5 = digest.map(b => (b & 0xFF).toString(16).padStart(2, '0')).join('');
+          }
+
+          // CSV-safe escaping for name and path
+          const nameEsc = f.name.includes(',') ? '"' + f.name.replace(/"/g, '""') + '"' : f.name;
+          const pathEsc = folderEntry.path.includes(',') ? '"' + folderEntry.path.replace(/"/g, '""') + '"' : folderEntry.path;
+          const mime = f.mimeType || '';
+          csvLines.push([nameEsc, f.id, pathEsc, md5, mime].join(','));
+
+          // Mark processed if enabled
+          if (USE_PROCESSED_SET) {
+            processedIds[f.id] = true;
+          }
+        } catch (e) {
+          Logger.log('Error processing file ' + f.name + ' (' + f.id + '): ' + e.message);
+        }
+
+        processedThisRun++;
+        // Check time and batch limits
+        if (processedThisRun >= BATCH_LIMIT || (Date.now() - startTs) > SAFE_MS) {
+          // Save resume state for this folder: set resumeAfterId to current file id
+          folderEntry.resumeAfterId = f.id;
+          state.queue.unshift(folderEntry); // put folder back at front to continue next run
+          break;
+        }
+      } // end for files
+
+      // If we hit limits, break out of paging loop
+      if (processedThisRun >= BATCH_LIMIT || (Date.now() - startTs) > SAFE_MS) {
+        break;
+      }
+
+      pageToken = list.nextPageToken;
+    } while (pageToken);
+
+    // If we had a resume marker but never found it in any page, handle gracefully:
+    if (resumeAfterId && !foundMarker) {
+      Logger.log('Resume marker ' + resumeAfterId + ' not found in folder ' + folderEntry.id + '. Continuing from start of folder.');
+      // Clear resumeAfterId so next run processes from beginning of folder
+      delete folderEntry.resumeAfterId;
+      // We do NOT re-add the folderEntry here because we already processed pages; continue normally.
+    }
+
+    // Add subfolders to queue (so recursion is handled iteratively)
+    try {
+      const subFolders = folder.getFolders();
+      while (subFolders.hasNext()) {
+        const sf = subFolders.next();
+        state.queue.push({ id: sf.getId(), path: folderEntry.path + '/' + sf.getName() });
+      }
+    } catch (e) {
+      Logger.log('Error enumerating subfolders of ' + folderEntry.id + ': ' + e.message);
+    }
+
+    // If we hit limits, break outer loop to persist state and schedule resume
+    if (processedThisRun >= BATCH_LIMIT || (Date.now() - startTs) > SAFE_MS) {
+      break;
+    }
+  } // end queue loop
+
+  // Append CSV lines to file if any
+  if (csvLines.length > 0) {
+    appendLinesToCsv(state.csvFileId, csvLines);
+  }
+
+  // Persist processed IDs if enabled (be mindful of size limits)
+  if (USE_PROCESSED_SET) {
+    try {
+      props.setProperty(PROCESSED_KEY, JSON.stringify(processedIds));
+    } catch (e) {
+      Logger.log('Failed to persist processed IDs: ' + e.message);
+      // If persistence fails due to size, consider disabling USE_PROCESSED_SET or using a Sheet.
+    }
+  }
+
+  // Decide whether to continue or finish
+  if (state.queue.length === 0) {
+    state.running = false;
+    props.setProperty(PROP_KEY, JSON.stringify(state));
+    deleteResumeTriggers();
+    Logger.log('Processing complete. CSV file id: ' + state.csvFileId);
+    return;
+  } else {
+    props.setProperty(PROP_KEY, JSON.stringify(state));
+    createResumeTrigger();
+    Logger.log('Chunk complete. Processed ' + processedThisRun + ' files. Remaining queue length: ' + state.queue.length);
+    return;
+  }
 }
 
-function scanFolder(folderId, currentPath, token, rows) {
-  var pageToken = null;
-  do {
-    var q = encodeURIComponent("'" + folderId + "' in parents and trashed = false");
-    var url = 'https://www.googleapis.com/drive/v3/files?pageSize=1000&fields=nextPageToken,files(id,name,mimeType,md5Checksum,modifiedTime)&q=' + q + (pageToken ? '&pageToken=' + pageToken : '');
-    var res = UrlFetchApp.fetch(url, {headers: {Authorization: 'Bearer ' + token}, muteHttpExceptions: true});
-    if (res.getResponseCode() !== 200) {
-      Logger.log('Error fetching files: ' + res.getContentText());
+/**
+ * Ensure CSV exists in parent folder and set state.csvFileId if missing.
+ */
+function ensureCsvHeader(state) {
+  if (state.csvFileId) {
+    try {
+      DriveApp.getFileById(state.csvFileId);
+      return;
+    } catch (e) {
+      state.csvFileId = null;
+    }
+  }
+
+  const parent = DriveApp.getFolderById(PARENT_FOLDER_ID);
+  const files = parent.getFilesByName(CSV_BASENAME);
+  if (files.hasNext()) {
+    const f = files.next();
+    state.csvFileId = f.getId();
+  } else {
+    const header = ['File Name','File ID','Path','MD5 Hash','MimeType'].join(',') + '\n';
+    const f = parent.createFile(CSV_BASENAME, header, MimeType.CSV);
+    state.csvFileId = f.getId();
+  }
+  PropertiesService.getScriptProperties().setProperty(PROP_KEY, JSON.stringify(state));
+}
+
+/**
+ * Append lines to the CSV file by reading existing content and writing back with appended lines.
+ * For very large CSVs consider switching to Google Sheets appendRow or Drive API streaming.
+ */
+function appendLinesToCsv(csvFileId, lines) {
+  const file = DriveApp.getFileById(csvFileId);
+  const existing = file.getBlob().getDataAsString();
+  const newContent = existing + lines.join('\n') + '\n';
+  file.setContent(newContent);
+}
+
+/**
+ * Create a one-time time trigger to resume processing in ~1 minute.
+ * Avoid duplicate triggers for processChunk.
+ */
+function createResumeTrigger() {
+  const triggers = ScriptApp.getProjectTriggers();
+  for (let i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === 'processChunk') {
       return;
     }
-    var data = JSON.parse(res.getContentText());
-    (data.files || []).forEach(function(f){
-      if (f.mimeType === 'application/vnd.google-apps.folder') {
-        scanFolder(f.id, currentPath + '/' + f.name, token, rows);
-      } else {
-        rows.push([currentPath + '/' + (f.name || ''), f.name || '', f.mimeType || '', f.md5Checksum || 'NOT_AVAILABLE', f.modifiedTime || '']);
-      }
-    });
-    pageToken = data.nextPageToken;
-  } while (pageToken);
+  }
+  ScriptApp.newTrigger('processChunk').timeBased().after(60 * 1000).create();
 }
 
-function getFileMetadata(fileId, token) {
-  try {
-    var url = 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(fileId) + '?fields=id,name';
-    var res = UrlFetchApp.fetch(url, {headers: {Authorization: 'Bearer ' + token}});
-    return JSON.parse(res.getContentText());
-  } catch (e) { return null; }
+/**
+ * Delete any existing triggers for processChunk to avoid duplicates.
+ */
+function deleteResumeTriggers() {
+  const triggers = ScriptApp.getProjectTriggers();
+  for (let i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === 'processChunk') {
+      ScriptApp.deleteTrigger(triggers[i]);
+    }
+  }
 }
+
+/**
+ * Utility to stop processing and clear state (manual cancel).
+ */
+function cancelHashing() {
+  PropertiesService.getScriptProperties().deleteProperty(PROP_KEY);
+  PropertiesService.getScriptProperties().deleteProperty(PROCESSED_KEY);
+  deleteResumeTriggers();
+  Logger.log('Hashing cancelled and state cleared.');
+}
+
 ```
 
 ---
