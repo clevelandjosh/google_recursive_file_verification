@@ -1,11 +1,11 @@
 # google_drive_hash_script
 
-A Google Apps Script that scans a Google Drive folder (recursively), collects file metadata and MD5 checksums (when available), and writes the results to a CSV file in your Google Drive — no command line, no manual tokens, no downloads.
+A Google Apps Script that scans a Google Drive folder (recursively), collects file metadata and MD5 checksums (when available), and writes the results to a CSV file in your Google Drive — no command[...]
 
 ---
 
 ## Quick summary
-Run a small script in script.google.com, grant it permission, enter a folder ID (or `root`), and get a timestamped CSV in your Drive containing: path, filename, MIME type, MD5 hash (or `NOT_AVAILABLE`), and modification date.
+Run a small script in script.google.com, grant it permission, set the folder ID in the script (or use a specific folder ID), and run the starter function `startHashing()` to create a timestamped CSV in your Drive containing: path, filename, MIME type, MD5 hash (or `NOT_AVAILABLE`), and modification date.
 
 ---
 
@@ -57,34 +57,36 @@ What it does not do:
 3. Save and name the project
    - Click the save icon or press Ctrl/Cmd+S.
    - Give the project a clear name, e.g. `google_drive_hash_script`.
+   - IMPORTANT: Edit the `PARENT_FOLDER_ID` constant near the top of the script and set it to the folder ID you want to scan (or to a specific folder ID for a subfolder). The script uses that value as the starting folder.
 
 4. Authorize the script
-   - In the editor, choose the function `exportDriveHashes` from the function dropdown.
+   - In the editor, choose the function `startHashing` from the function dropdown.
    - Click the Run (▶) button.
    - A permission dialog will appear. Review and allow the script to access your Google Drive. This is required so it can read metadata and create the CSV.
 
 5. Run the export
-   - After granting permission, run `exportDriveHashes` again.
-   - You will be prompted to enter a folder ID, or type `root` to scan your entire My Drive.
-     - How to find a folder ID: open the folder in Drive and copy the long string at the end of the URL:
-       `https://drive.google.com/drive/folders/1A2B3C4D5E6F7G8H9I0J` — the folder ID is `1A2B3C4D5E6F7G8H9I0J`.
-   - The script scans the folder and its subfolders, then creates a CSV file in your Drive root. Filename begins with `drive_hashes_` and includes an ISO timestamp.
+   - After granting permission, run `startHashing` (the same function) to begin the scan.
+     - The script reads the `PARENT_FOLDER_ID` you set in the code, initializes state, and starts processing.
+     - Processing may run in chunks. The function `processChunk()` is used internally and may be scheduled automatically by the script to resume until the entire folder tree is scanned.
+   - The script creates a CSV file in your Drive root (or in the same folder as configured) with a filename beginning with `drive_hashes_` and including an ISO timestamp.
 
 6. Open or download the CSV
    - Go to Google Drive and search for files named `drive_hashes_`.
    - Open or download the CSV.
 
+7. Stopping or cancelling
+   - To stop and clear the script state manually, run the function `cancelHashing()` from the function dropdown. This deletes saved state and any scheduled resume triggers.
+
 ---
 
 ## Optional example: scan only a single subfolder by ID
-If you want to scan a single subfolder (not `root`), enter that subfolder’s ID when prompted.
-
-Example:
+If you want to scan a single subfolder, set `PARENT_FOLDER_ID` in the script to that subfolder’s ID (do not rely on runtime prompts). Example:
 1. Open the subfolder in Google Drive and copy its ID from the URL:
    `https://drive.google.com/drive/folders/1XyZ_Example_Subfolder_ID_Abc123`
    - Subfolder ID: `1XyZ_Example_Subfolder_ID_Abc123`
-2. Run the script and, when prompted, paste that ID (do not type `root`).
-3. The CSV will contain paths relative to that subfolder (e.g., `/SubfolderName/file.pdf`) and will only include files within that subfolder and its children.
+2. Edit the script and set `const PARENT_FOLDER_ID = "1XyZ_Example_Subfolder_ID_Abc123";`
+3. Run `startHashing()` from the Apps Script editor.
+4. The CSV will contain paths relative to that subfolder (e.g., `/SubfolderName/file.pdf`) and will only include files within that subfolder and its children.
 
 This is useful when you only need to check a specific project folder instead of your entire drive.
 
@@ -104,7 +106,7 @@ Example CSV row:
 ---
 
 ## Script code (copy/paste into script.google.com -> Code.gs)
-Copy the entire block below and paste it into the Apps Script editor.
+Copy the entire block below and paste it into the Apps Script editor. Once it is imported, save it as google_drive_hash_script.
 
 ```javascript
 // google_drive_hash_script - Google Apps Script
@@ -403,6 +405,7 @@ function cancelHashing() {
   - Search your Drive for filenames beginning with `drive_hashes_`. The file is created in your Drive root.
 - Folder ID not valid:
   - Double-check the ID from the Drive URL and ensure you have view access to that folder.
+- To abort a running/resuming job: run `cancelHashing()` in the Apps Script editor.
 
 ---
 
