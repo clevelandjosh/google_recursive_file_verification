@@ -92,6 +92,26 @@ This is useful when you only need to check a specific project folder instead of 
 
 ---
 
+Usage:
+1. Replace `'FOLDER_ID_1'`, `'FOLDER_ID_2'`, ... with actual subfolder IDs you want to scan in this batch.
+2. Optionally set `BATCH_LIMIT` small (e.g., 50–200) before running.
+3. Run `startHashingForFolderList()` once. The script will process those folder entries (and their subfolders) in small chunks and schedule resumes as needed.
+
+Method C — Manual "slice and run" approach
+- If you prefer manual control: run the script separately for each subfolder by editing `PARENT_FOLDER_ID` to one subfolder at a time and calling `startHashing()` for each. This avoids large state and makes each CSV smaller—either use distinct CSV_BASENAME values per run or merge results later.
+- Pros: Predictable per-subfolder results; easy to parallelize across accounts or projects.
+- Cons: Manual overhead to change and run the script for every subfolder.
+
+Monitoring and resuming
+- The script logs progress (Logger.log). Check the execution logs in the Apps Script editor (View > Logs) to see "Chunk complete..." messages and the remaining queue length.
+- The state is stored under the PropertiesService key defined by `PROP_KEY` (default: 'file_hashing_state'). If something goes wrong, you can inspect or modify that property manually via a small helper or by re-running `startHashing()` to reinitialize.
+- To cancel a run and clear state, call `cancelHashing()`.
+
+Notes about duplicates and processed set
+- If the same file could appear in more than one of your chosen roots, enable `USE_PROCESSED_SET = true` to avoid duplicate rows. Beware that storing many processed IDs in PropertiesService can hit size limits. If you expect millions of files, consider using a Google Sheet or external store instead of PropertiesService.
+
+---
+
 ## Output format
 CSV columns (in order):
 - `path` — full path from the scanned folder root (e.g., `/My Drive/Folder/Subfolder/file.pdf`)
