@@ -1,6 +1,6 @@
 # google_drive_hash_script
 
-A Google Apps Script that scans a Google Drive folder (recursively), collects file metadata and MD5 checksums (when available), and writes the results to a CSV file in your Google Drive — no command[...]
+A Google Apps Script that scans a Google Drive folder (recursively), collects file metadata and MD5 checksums (when available), and writes the results to a CSV file in your Google Drive in the folder being scanned.
 
 ---
 
